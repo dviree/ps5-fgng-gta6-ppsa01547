@@ -7,6 +7,8 @@ on:
     paths:
       - ".github/workflows/build-elf.yml"
       - "tools/port/enable_lsfg4_generator.py"
+      - "tools/port/function_only.py"
+      - "tests/host/function_only_test.c"
   workflow_dispatch:
 permissions:
   contents: read
@@ -111,14 +113,27 @@ jobs:
           # its failing generated-menu stamp old so `all` can compile the QA ELF.
           make -o build/host/gametab_gen_test.ok -j2 all
           test -s build/release/ps5-fg-ng.elf
-          file build/release/ps5-fg-ng.elf
-          sha256sum build/release/ps5-fg-ng.elf | tee ../FGNG-LSFG4-SHA256SUMS.txt
+      - name: Build the payload with only its function and FPS counter
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The tests above ran on the unchanged tree. From here only the payload is built, in a folder of its own.
+          python3 ../tools/port/function_only.py
+          mkdir -p build-function
+          cc -O1 -Wall -Wextra -Werror -I. -o build-function/function_only_test \
+            ../tests/host/function_only_test.c common/ng_switch.c
+          build-function/function_only_test
+          make BUILD=build-function -j2 shaders core loader check-release
+          test -s build-function/release/ps5-fg-ng.elf
+          file build-function/release/ps5-fg-ng.elf
+          sha256sum build-function/release/ps5-fg-ng.elf | tee ../FGNG-LSFG4-SHA256SUMS.txt
       - name: Stage build provenance
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp source/build/release/ps5-fg-ng.elf dist/FGNG-GTA6-PPSA01547-01.003.001-LSFG4.elf
+          cp source/build-function/release/ps5-fg-ng.elf dist/FGNG-GTA6-PPSA01547-01.003.001-LSFG4.elf
           cp upstream-refs.txt merge-stat.txt integration-fixes.patch upstream-merge.patch FGNG-LSFG4-SHA256SUMS.txt dist/
           cp host-tests.log dist/ 2>/dev/null || true
           {
