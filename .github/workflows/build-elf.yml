@@ -4,6 +4,7 @@ on:
     branches:
       - experiment/lsfg4-ppsa01547-01.003.001
       - experiment/lsfg4-generator-selector
+      - "claude/**"
     paths:
       - ".github/workflows/build-elf.yml"
       - "tools/port/enable_lsfg4_generator.py"
