@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep FGNG's function and its FPS counter; leave out everything else it shows in the game.
+"""Keep Lossless Scaling's frame generation (LSFG4) and the FPS counter; leave out the rest of FGNG.
 
 Run in the merged source tree, after enable_lsfg4_generator.py and after the upstream tests (they expect the logo and
 the menu tabs). Only the payload is built from the tree after this.
@@ -12,7 +12,14 @@ These settings read 0 whatever settings.txt holds (no old line can bring them ba
 The banner stays away with the FPS counter on too. The counter works as before and is on by default (the row that
 turned it on is gone); fps_counter=0..3 in settings.txt or on the settings page still decides. Notifications about
 real errors are still sent, under the name FrameGen.
+
+FIXED below holds the settings that are no part of LSFG4 at one value: its minimum, maximum and default, so neither
+settings.txt, a preset nor the settings page changes it. Left as they were, because LSFG4 or the frame rate needs them:
+the frame rates, the pacing, the queue, HDR, and the render size and graphics choices that give the pack its GPU time.
+xml_patches stays too: VIREE VI hands its own patches over through it. MOTION is still in the payload as the fallback
+for a start where the pack (/data/ps5-fg-ng/lsfg4.ngp) is missing or cannot run.
 """
+import re
 from pathlib import Path
 
 
@@ -27,6 +34,33 @@ def replace(path, old, new, count=1):
 
 # the FPS counter: on unless settings.txt says otherwise
 replace("switches/switches.def", "NG_SWITCH(fps_counter, USER,  0, 0,   3, 1,", "NG_SWITCH(fps_counter, USER,  1, 0,   3, 1,")
+# what is no part of LSFG4, at one value
+FIXED = {
+    "generator": 2,  # LOSSLESS
+    "sharpen": 0, "color": 0, "anti_lag": 0, "report": 0,
+    # FGNG's own game patches; shadows 2 = the game's own
+    "no_blur": 0, "skip_intro": 0, "game_fps": 0, "weather": 0, "fov": 0, "shadows": 2,
+    "vi_no_bloom": 0, "vi_no_lens_flare": 0, "vi_no_camera_shake": 0, "vi_no_vignette": 0, "vi_no_dark_edges": 0,
+    "vi_no_dof": 0, "vi_no_motion_blur": 0, "vi_ultrawide": 0, "vi_720p": 0, "vi_uncensored": 0, "vi_gore": 0,
+    "vi_dismember": 0, "vi_explosion_dismember": 0, "vi_no_criminal_profile": 0,
+    # the live TAA sizes, and the values kept from the tab FGNG Graphics
+    "live_taa": 0, "live_render": 0, "live_output": 0, "lod_bias": 0, "live_keep": 0, "haze_fix": 0,
+    "graphics_keep": 0, "graphics_forget": 0,
+}
+defs = Path("switches/switches.def")
+text = defs.read_text(encoding="utf-8")
+for name, value in FIXED.items():
+    text, n = re.subn(rf"^(NG_SWITCH\({name},\s*\w+,\s*)-?\d+,\s*-?\d+,\s*-?\d+,", rf"\g<1>{value}, {value}, {value},",
+                      text, flags=re.M)
+    if n != 1:
+        raise SystemExit(f"switches.def: expected exactly one setting {name}, found {n}")
+defs.write_text(text, encoding="utf-8")
+# the presets write past the limits: the same values there
+for name, old in (("generator", "{  0,  0,  0,  1 }, { 0, 0, 0, 1 }"), ("sharpen", "{  0, 68,  0,  0 }, { 0, 0, 0, 0 }"),
+                  ("color", "{  0,  3,  0,  0 }, { 0, 0, 0, 0 }"), ("no_blur", "{  1,  1,  1,  1 }, { 1, 1, 1, 1 }")):
+    pad = " " * (len("generator") - len(name))
+    v = FIXED[name]
+    replace("loader/preset.c", f"    ROW({name}, {pad}{old}),", f"    ROW({name}, {pad}{{ {v}, {v}, {v}, {v} }}, {{ {v}, {v}, {v}, {v} }}),")
 # every reader of a setting, in the loader and in the core
 replace(
     "common/ng_switch.h",
@@ -55,17 +89,19 @@ replace(
     '    const int k = snprintf(text, sizeof text, "FrameGen: ");\n',
 )
 # the settings page: no rows for what this build never shows (the page's table is made by this tool)
-replace(
-    "tools/gen_webui.py",
-    '    sections = [s for s in sections if s["rows"]]\n',
-    """    for s in sections:
-        s["rows"] = [r for r in s["rows"] if r not in HIDDEN]
-    for name in HIDDEN:
-        rows.pop(name, None)
-    switches = [s for s in switches if s["name"] not in HIDDEN]
-    sections = [s for s in sections if s["rows"]]
-""",
-)
-replace("tools/gen_webui.py", "def table(path, debug):\n",
-        'HIDDEN = ("web_qr", "game_menu", "pause_mark", "intro")  # common/ng_switch.h NG_HIDDEN\n\n\ndef table(path, debug):\n')
-print("Function only: no QR card, menu tabs, logos or banners; the FPS counter stays, on by default")
+replace("tools/gen_webui.py", "            row = dict(label=label, text=text, start=1 if when == \"START\" else 0)\n",
+        "            if hidden(s):\n                continue\n"
+        "            row = dict(label=label, text=text, start=1 if when == \"START\" else 0)\n")
+replace("tools/gen_webui.py", "            if debug or cls != \"DEBUG\":\n", "            if (debug or cls != \"DEBUG\") and not hidden(s):\n")
+replace("tools/gen_webui.py", "def table(path, debug):\n", '''# not shown: common/ng_switch.h NG_HIDDEN, the settings held at one value, and those of MOTION and FSR3 alone
+HIDDEN = ("web_qr", "game_menu", "pause_mark", "intro", "intro_style", "hud", "ui_masks", "scenes", "pan_fix", "same_place",
+          "hold_fix", "hud_fix", "fsr3_cost")
+
+
+def hidden(s):
+    return s["name"] in HIDDEN or s["min"] == s["max"]
+
+
+def table(path, debug):
+''')
+print("Function only: LSFG4 and the FPS counter; no game patches, QR card, menu tabs, logos or banners")

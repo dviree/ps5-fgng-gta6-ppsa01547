@@ -114,7 +114,7 @@ jobs:
           # its failing generated-menu stamp old so `all` can compile the QA ELF.
           make -o build/host/gametab_gen_test.ok -j2 all
           test -s build/release/ps5-fg-ng.elf
-      - name: Build the payload with only its function and FPS counter
+      - name: Build the payload with only LSFG4 and the FPS counter
         working-directory: source
         shell: bash
         run: |
@@ -123,7 +123,7 @@ jobs:
           python3 ../tools/port/function_only.py
           mkdir -p build-function
           cc -O1 -Wall -Wextra -Werror -I. -o build-function/function_only_test \
-            ../tests/host/function_only_test.c common/ng_switch.c
+            ../tests/host/function_only_test.c common/ng_switch.c loader/preset.c
           build-function/function_only_test
           make BUILD=build-function -j2 shaders core loader check-release
           test -s build-function/release/ps5-fg-ng.elf

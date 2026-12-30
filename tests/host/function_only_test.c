@@ -1,9 +1,10 @@
-/* The tree after tools/port/function_only.py: nothing of FGNG's shows in the game but its FPS counter, whatever an
- * older settings.txt says. Built in the merged source tree (.github/workflows/build-elf.yml). */
+/* The tree after tools/port/function_only.py: LSFG4 and the FPS counter alone, whatever an older settings.txt or a
+ * preset says. Built in the merged source tree (.github/workflows/build-elf.yml). */
 #include <stdio.h>
 #include <string.h>
 
 #include "common/ng_switch.h"
+#include "loader/preset.h"
 
 static int fails;
 #define EXPECT(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
@@ -21,15 +22,39 @@ static void hidden(const struct ng_cfg *c)
     EXPECT(NG_SW(c, web_qr) == 0 && NG_SW(c, game_menu) == 0 && NG_SW(c, pause_mark) == 0 && NG_SW(c, intro) == 0);
 }
 
+static void only_lsfg4(const struct ng_cfg *c)
+{
+    EXPECT(NG_SW(c, generator) == 2 && NG_SW(c, sharpen) == 0 && NG_SW(c, color) == 0 && NG_SW(c, anti_lag) == 0);
+    EXPECT(NG_SW(c, no_blur) == 0 && NG_SW(c, skip_intro) == 0 && NG_SW(c, fov) == 0 && NG_SW(c, weather) == 0);
+    EXPECT(NG_SW(c, shadows) == 2 && NG_SW(c, report) == 0 && NG_SW(c, live_taa) == 0 && NG_SW(c, graphics_keep) == 0);
+    EXPECT(NG_SW(c, vi_no_dof) == 0 && NG_SW(c, vi_gore) == 0 && NG_SW(c, vi_no_lens_flare) == 0 &&
+           NG_SW(c, vi_no_vignette) == 0 && NG_SW(c, vi_no_dark_edges) == 0 && NG_SW(c, vi_no_motion_blur) == 0);
+}
+
 int main(void)
 {
     struct ng_cfg c = with("");
     hidden(&c);
+    only_lsfg4(&c);
     EXPECT(NG_SW(&c, fps_counter) == 1); /* on by default */
     EXPECT(NG_SW(&c, web) == 1 && NG_SW(&c, enabled) == 1); /* the function and its settings page stay */
-    c = with("web_qr=1\ngame_menu=1\npause_mark=1\nintro=1\nfps_counter=3\ngenerator=2\n");
+    c = with("web_qr=1\ngame_menu=1\npause_mark=1\nintro=1\nfps_counter=3\n");
     hidden(&c);
-    EXPECT(NG_SW(&c, fps_counter) == 3 && NG_SW(&c, generator) == 2);
+    EXPECT(NG_SW(&c, fps_counter) == 3);
+    only_lsfg4(&c);
+    c = with("generator=0\nno_blur=1\nskip_intro=1\nvi_no_dof=1\nvi_gore=1\nsharpen=40\nshadows=1\nfov=120\nreport=1\n"
+             "mode=1\nqueue=3\nupscaler=2\nxml_patches=1\n");
+    only_lsfg4(&c);
+    /* what LSFG4 and VIREE VI's handover need is still the player's */
+    EXPECT(NG_SW(&c, mode) == 1 && NG_SW(&c, queue) == 3 && NG_SW(&c, upscaler) == 2 && NG_SW(&c, xml_patches) == 1);
+    for (int model = 0; model < 2; model++)
+        for (int preset = 1; preset < NG_PRESET_COUNT; preset++) {
+            char text[32];
+            const int n = snprintf(text, sizeof text, "preset=%d\n", preset);
+            c = with(text);
+            ng_preset_apply(&c, text, (unsigned)n, model);
+            only_lsfg4(&c);
+        }
     c = with("fps_counter=0\n");
     EXPECT(NG_SW(&c, fps_counter) == 0); /* off stays off */
     if (!fails)
