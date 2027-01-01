@@ -58,10 +58,10 @@ replace("tests/host/inject_grid.h", "    /* 2. 40 to 120 on the grid: a frame la
         for (int i = 0; i < 300; i++)
             grid_step(&r, 15000000);
         const uint32_t waits0 = t->s->grid_waits;
-        const uint64_t starved0 = sim_starved;
+        const uint64_t starved0 = sim_starved, clock0 = drawn_tsc;
         for (int i = 0; i < 200; i++)
             grid_step(&r, 15000000);
-        const double game = (double)(sim_real_at[(sim_real_n - 1) % 256] - sim_real_at[(sim_real_n - 161) % 256]) / 160e6;
+        const double game = (double)(drawn_tsc - clock0) / 200e6; /* sim_real_at is kept on a screen with VRR alone */
         printf("  grid 40 to 80, %s: the game's frames %.3f ms apart, period %.3f ms, %u added, waits %u of 200, starved %llu\\n",
                vrr ? "VRR" : "fixed 120 Hz", game, (double)t->s->grid_period / 1e6, t->s->added_per_frame,
                t->s->grid_waits - waits0, (unsigned long long)(sim_starved - starved0));
