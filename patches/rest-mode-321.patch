@@ -1,0 +1,648 @@
+diff --git a/Makefile b/Makefile
+index 9becf75..9abeab3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -79,7 +79,7 @@ test: $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/switch_test.ok) $(BUILD)/host/g
+       $(foreach f,$(FLAVOURS),$(BUILD)/$(f)/host/life_test.ok) $(BUILD)/host/layout_test.ok $(BUILD)/host/graph_test.ok $(BUILD)/host/ngpack_test.ok $(BUILD)/host/spare_test.ok $(BUILD)/host/lag_test.ok $(BUILD)/host/antilag_test.ok \
+       $(BUILD)/host/fx_test.ok $(BUILD)/host/pause_image_test.ok $(BUILD)/host/motion_test.ok $(BUILD)/host/fsr3_hud_test.ok \
+       $(BUILD)/host/fsr3_uimo_test.ok $(BUILD)/host/fsr3_shadow_test.ok $(BUILD)/host/sensors_test.ok \
+-      $(BUILD)/host/post_test.ok $(BUILD)/host/send_test.ok
++      $(BUILD)/host/post_test.ok $(BUILD)/host/send_test.ok $(BUILD)/host/rest_test.ok
+ 
+ # the reports' outbox and sending thread (loader/send.c) with a made-up network. Its files go into $(BUILD)/host/send
+ $(BUILD)/host/send_test.ok: tests/host/send_test.c loader/send.c loader/send.h loader/report.h
+@@ -447,6 +447,13 @@ $(BUILD)/$(1)/host/extras_test.ok: tests/host/extras_test.c $(EXTRAS_C) $(wildca
+ endef
+ $(foreach f,$(FLAVOURS),$(eval $(call EXTRAS_TEST,$(f))))
+ 
++# rest mode with the game open (loader/rest.h): when the loader leaves the game alone, and when it goes on
++$(BUILD)/host/rest_test.ok: tests/host/rest_test.c loader/rest.h
++	@mkdir -p $(@D)
++	$(HOSTCC) -O1 -g $(WARN) -o $(@:.ok=) tests/host/rest_test.c
++	$(@:.ok=)
++	@touch $@
++
+ # the resident loader's life (loader/life.c): one loader, the starts left alone, the skip, the notifications, against a
+ # stand-in system. The test writes its files into $(BUILD)/<flavour>/host/life and replaces them on each run
+ define LIFE_TEST
+diff --git a/docs/REFERENCE.md b/docs/REFERENCE.md
+index aaa34c3..6819162 100644
+--- a/docs/REFERENCE.md
++++ b/docs/REFERENCE.md
+@@ -530,6 +530,13 @@ Everything NG reads or writes is in `/data/ps5-fg-ng`:
+ Outside it NG reads only the PS Patch System's `/data/user/patches/xml_prospero/PPSA38500.xml` (`xml_patches=2`)
+ and ps5-mvfg's lock files `/data/ps5-fg/state/auto.pid` and `armed.pid` (is ps5-mvfg running?).
+ 
++Rest mode with the game open: FGNG's loader leaves the game alone from the console's notice until 15 s after the game runs
++again (`loader/rest.h` says why; the ways are LPZ-Framegen's, by Lilpez and melon0918, and FruitBasket's, by hadobedo and
++bemfavivaEC807E52). A setting changed in those 15 s is taken after them. `status.txt` `rest=`, and the `rest:` lines of
++`blackbox.txt`. A game whose memory cannot be read while it is still listed is waited for, and one the system has stopped
++gets no signal: before, a rest with the game open ended with the core "failed", the next start left without NG and, on a
++PS5 Pro, a wake to a black screen. Seen to work on a PS5 Pro (13.60, GTA VI 01.003.001): short rests, one of an hour and one of a day.
++
+ While it runs: `enabled=0` in `settings.txt` (or the row) pauses and `enabled=1` resumes within a second; closing
+ the game gives the core's memory back, and the loader waits for the next start.
+ 
+diff --git a/loader/inject.c b/loader/inject.c
+index 31030ec..78e5478 100644
+--- a/loader/inject.c
++++ b/loader/inject.c
+@@ -504,6 +504,13 @@ static int hold(pid_t pid, long long start)
+ {
+     if (start >= 0 && ng_inject_proc_start(pid) != start)
+         return NG_INJ_GAME_GONE;
++    /* once the core is in: a game that is stopped already, not by this loader, is the system's (rest mode, loader/rest.h).
++     * No signal to it: the resume() after a stop would let a game run that the system holds for its sleep. Three wakes of
++     * a PS5 Pro to a black screen had just that in the black box (2026-12-27 and 29, "about to resume pid") */
++    if (pid == watch_pid && held_pid != pid && stopped(pid) == 1) {
++        ng_bb_nosync("pid %d is stopped already, not by NG: left alone", (int)pid);
++        return NG_INJ_WRITE;
++    }
+     if (stop(pid) == 0 && !gone(pid) && (start < 0 || ng_inject_proc_start(pid) == start))
+         return 0;
+     resume(pid);
+@@ -602,6 +609,12 @@ static long long proc_start(pid_t pid, int *closing)
+     return proc_start_stop(pid, closing, NULL);
+ }
+ 
++int ng_inject_runs(pid_t pid)
++{
++    int closing, is_stopped;
++    return proc_start_stop(pid, &closing, &is_stopped) < 0 || closing ? 0 : is_stopped ? 2 : 1;
++}
++
+ long long ng_inject_proc_start(pid_t pid)
+ {
+     int closing;
+@@ -1561,6 +1574,12 @@ look:
+ static pid_t live_pid;
+ static long long live_pid_start;
+ 
++void ng_inject_start_moved(pid_t pid, long long start)
++{
++    if (pid > 0 && pid == live_pid)
++        live_pid_start = start;
++}
++
+ static int live_hold(void)
+ {
+     return hold(live_pid, live_pid_start);
+@@ -2322,9 +2341,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+     struct ng_web_menu webqr_look = { NG_WEBQR_MENU_UNKNOWN, ng_webqr_block.menu_beat, 0, 0 }; /* this game's */
+     int webqr_pending = 0;
+     int unreadable = 0; /* the loop ended on reads that failed with the game not listed as ended yet (below) */
++    long long unread_since = 0; /* the core stayed and then no read went in any more: waited for (below); 0 = not */
+     for (int i = 0; i < 7500; i++) { /* 150 s in all */
+         if (resident)
+-            idle_ms(20); /* the core stays: the loader's own time (the settings page) */
++            idle_ms(unread_since ? 1000 : 20); /* the core stays: the loader's own time (the settings page) */
+         else
+             sleep_ms(20);
+         /* each pass, before any read or write: the game's process gone or on its way out, or the fence's word gone.
+@@ -2343,6 +2363,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+                 snprintf(r->why, sizeof r->why, "the game ended during the probe");
+                 return NG_INJ_GAME_GONE;
+             }
++            if (unread_since) { /* one look a second, until a read goes in again or the game is gone */
++                i = 0;
++                continue;
++            }
+             if (++misses > 50) { /* in a row: about 1 s */
+                 /* at a close the reads can fail for longer than that before the system lists the game as on its way
+                  * out (crash1.json, 09:02): up to 3 s more for that, asked every 20 ms, before the core is taken as
+@@ -2357,6 +2381,16 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+                     snprintf(r->why, sizeof r->why, resident ? "the game ended" : "the game ended during the probe");
+                     return NG_INJ_GAME_GONE; /* r->shared: the last copy a tick took (s may hold part of a failed read) */
+                 }
++                /* a core that ran is not taken out for this: the stop request and the unhook go in the way the reads go,
++                 * so neither gets in, and the stop and resume around them reach a game the system may hold (hold()).
++                 * Before, this start also counted as one that went wrong, so the next one was left without NG */
++                if (resident) {
++                    unread_since = ng_bb_ms();
++                    i = 0;
++                    ng_bb("the game's memory cannot be read, and the game is still listed (stopped %d): left alone until it "
++                          "can be read or ends", stopped(pid));
++                    continue;
++                }
+                 code = NG_INJ_CORE;
+                 unreadable = 1;
+                 snprintf(r->why, sizeof r->why, "the game's memory could not be read any more");
+@@ -2365,6 +2399,10 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+             continue;
+         }
+         misses = 0;
++        if (unread_since) {
++            ng_bb("the game's memory can be read again after %lld ms: NG goes on", ng_bb_ms() - unread_since);
++            unread_since = 0;
++        }
+         ng_vrr_hold(&s); /* the folders an LFC payload reads (loader/vrr_hold.h); nothing here waits for them */
+         /* the stub took its memory, but the game could not open or read NG's core file: once, the loader writes the core
+          * there itself. Only into the range it asked for (loader/access.h ng_access_region_ok) */
+@@ -2416,7 +2454,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+              * pass, three times, then the core is taken out the usual way (the stop request and the unhook below) */
+             ng_bb("probe: the core is loaded; about to stop pid %d to make its memory at %#llx executable", (int)pid,
+                   (unsigned long long)s.region);
+-            const int held_core = hold(pid, pid_start);
++            const int held_core = hold(pid, live_pid_start);
+             if (held_core == NG_INJ_GAME_GONE) {
+                 bb_gone(pid, "at the stop for the core's memory");
+                 snprintf(r->why, sizeof r->why, "the game ended during the probe");
+@@ -2655,7 +2693,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+                 snprintf(r->pad_why, sizeof r->pad_why, "no room for its blob in the game's code padding");
+             ng_bb("probe: the loader's waits are over; about to stop pid %d to hook the upscaler (%s) and the controller "
+                   "read, and let frame generation come", (int)pid, r->upscaler_which >= 0 ? "known" : "not known");
+-            const int held_free = hold(pid, pid_start);
++            const int held_free = hold(pid, live_pid_start);
+             if (held_free == NG_INJ_GAME_GONE) {
+                 bb_gone(pid, "at the stop for frame generation's hooks");
+                 snprintf(r->why, sizeof r->why, "the game ended while frame generation waited");
+@@ -2765,7 +2803,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+      * the one it started with): for the game's life */
+     int live_free = 0;
+     ng_bb("probe: about to stop pid %d to take the hook out (stopped clean %d)", (int)pid, r->stopped_clean);
+-    if (hold(pid, pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
++    if (hold(pid, live_pid_start) == 0) { /* any other answer: hold() resumed the game, or sent it no signal */
+         if (!gone(pid)) {
+             /* the pause image's hook (pause_image): its site gets the game's bytes; its piece stays in FGNG's code */
+             ng_gametab_image_out();
+@@ -2787,7 +2825,7 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
+         sleep_ms(500);
+         static const uint8_t zero[0x1000];
+         ng_bb("probe: about to stop pid %d to clear NG's pieces", (int)pid);
+-        if (hold(pid, pid_start) == 0) {
++        if (hold(pid, live_pid_start) == 0) {
+             wr(pid, stub_at, zero, ng_stub_bin_len);
+             /* the upscaler's piece and the controller's blob: only what this run put there (loader/place.h) */
+             ng_place_clear(&hk.taken, pid, rd, wr, live_free & NG_LIVE_FREE_PIECE);
+diff --git a/loader/inject.h b/loader/inject.h
+index 61c9398..007fe5a 100644
+--- a/loader/inject.h
++++ b/loader/inject.h
+@@ -21,6 +21,12 @@
+  * the loader does in place of each sleep there, for `ms` (loader/web.c serves the settings page). NULL = it sleeps.
+  * Not asked in the stops of the game's start, nor while the core is handed over: those keep their plain sleeps */
+ extern void (*ng_inject_idle)(unsigned ms);
++/* the process pid runs (1), is stopped by the system or a debugger (2; not by this loader: it does not wait while it
++ * holds a game), or is gone or on its way out (0), for loader/rest.h. Its start time is not asked: whether a sleep of
++ * the console moves it is not known */
++int ng_inject_runs(pid_t pid);
++/* the system's clock moved, and the game's start time with it (loader/rest.h ng_rest_same_game): `start` from now on */
++void ng_inject_start_moved(pid_t pid, long long start);
+ /* The settings page's address for the screen (common/ng_webqr.h, the setting web_qr), as the loader has it now: it
+  * goes into the game with the settings while the core stays, when it changed. All zero = none */
+ extern struct ng_webqr ng_webqr_block;
+diff --git a/loader/main.c b/loader/main.c
+index d2ed4d9..6339e59 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -37,6 +37,7 @@
+ #include "live.h"
+ #include "patch.h"
+ #include "preset.h"
++#include "rest.h"
+ #include "restart.h"
+ #include "screen.h"
+ #include "send.h"
+@@ -208,12 +209,84 @@ static void web_follow(const struct ng_cfg *cfg)
+     ng_web_start(&web_host, NG_SW(cfg, web_port));
+ }
+ 
++/* --- rest mode (loader/rest.h): each wait of the loader begins and ends with a look, and lasts as long as the game must be
++ * left alone. Every look at the game's memory, every write into it, the sensors and the files come between two waits --- */
++int sceKernelOpenEventFlag(int64_t *flag, const char *name);
++int sceKernelPollEventFlag(int64_t flag, uint64_t bits, uint32_t mode, uint64_t *out);
++static struct ng_launch_result lr; /* the start's game: below */
++_Static_assert(NG_REST_GAME_RUNS == 1 && NG_REST_GAME_STOPPED == 2, "ng_inject_runs' answers");
++static struct ng_rest rest;
++static struct ng_rest_in rest_last;
++static int rest_open; /* 0 = not tried, 1 = both flags are open, -1 = not to be had */
++static int rest_rc[2];
++static int64_t rest_flag[2];
++static long long rest_self, rest_game; /* start times when it began: this loader's, the game's */
++
++static void rest_read(struct ng_rest_in *in)
++{
++    static const char *const names[2] = { "SceSystemStateMgrInfo", "SceSystemStateMgrStatus" };
++    if (!rest_open) {
++        for (int i = 0; i < 2; i++)
++            rest_rc[i] = sceKernelOpenEventFlag(&rest_flag[i], names[i]);
++        rest_open = rest_rc[0] == 0 && rest_rc[1] == 0 ? 1 : -1;
++    }
++    if (rest_open < 0)
++        return;
++    uint64_t v[2] = { 0, 0 };
++    const int a = sceKernelPollEventFlag(rest_flag[0], UINT64_MAX, 2, &v[0]); /* 2 = any bit */
++    const int b = sceKernelPollEventFlag(rest_flag[1], UINT64_MAX, 2, &v[1]);
++    if (a != 0 || (b != 0 && (uint32_t)b != 0x80020010u)) /* no bit on at all is "busy" */
++        return;
++    in->read = 1, in->state = (uint32_t)(v[0] & 0xffff), in->status = b ? 0 : v[1];
++}
++
++static void rest_wait(void)
++{
++    for (;;) {
++        struct ng_rest_in in = { 0 };
++        rest_read(&in);
++        in.game = ng_inject_runs(lr.pid);
++        in.now = web_now();
++        const int said = ng_rest_step(&rest, &in);
++        rest_last = in;
++        if (said == NG_REST_BEGINS)
++            rest_self = ng_inject_proc_start(getpid()), rest_game = ng_inject_proc_start(lr.pid);
++        /* the first line without fsync: the game freezes a tenth of a second later, and the system writes its files out
++         * before it sleeps. The last one says the wake went through */
++        if (said == NG_REST_BEGINS)
++            ng_bb_nosync("rest: %s (state %u, bits %#llx, game pid %d): the game is left alone from here on",
++                         rest.by_flags ? "the console says it goes to rest" : "the game is stopped, not by NG", in.state,
++                         (unsigned long long)in.status, (int)lr.pid);
++        else if (said == NG_REST_RUNS_AGAIN)
++            ng_bb_nosync("rest: the game runs again (state %u, bits %#llx): still left alone for %d s", in.state,
++                         (unsigned long long)in.status, (rest.slept ? NG_REST_AFTER_SLEEP_MS : NG_REST_AFTER_STOP_MS) / 1000);
++        else if (said == NG_REST_OVER)
++            ng_bb("rest: over after %lld ms (%s; state %u, bits %#llx, not used from now on %#llx%s)", rest.quiet_ms,
++                  !rest.stopped_at ? "the game was never stopped" : rest.slept ? "the console slept" : "the game was only stopped",
++                  in.state, (unsigned long long)in.status, (unsigned long long)rest.ignored,
++                  rest.off ? ", nor the console's state" : "");
++        const long long start = said == NG_REST_OVER && in.game == NG_REST_GAME_RUNS ? ng_inject_proc_start(lr.pid) : -1;
++        if (start >= 0 && start != lr.pid_start) {
++            const int same = ng_rest_same_game(rest_self, ng_inject_proc_start(getpid()), rest_game, start);
++            ng_bb("rest: the system gives the game another start time than before (%lld, was %lld): %s", start, lr.pid_start,
++                  same ? "this loader's own moved with it, so it is the same game" : "taken as another game");
++            if (same)
++                lr.pid_start = start, ng_inject_start_moved(lr.pid, start);
++        }
++        if (!rest.quiet)
++            return;
++        usleep(250000);
++    }
++}
++
+ /* One of the loader's waits, `ms` long: the page's clients are served meanwhile. A setting the page set is followed
+  * at once where it is the page's own (web, web_port); every other one is read where the loader reads its settings
+  * anyway (the game's start, the tick while the core stays) */
+ static void web_idle(unsigned ms)
+ {
++    rest_wait();
+     ng_web_wait(ms);
++    rest_wait();
+     if (ng_web_changed()) {
+         struct ng_cfg cfg;
+         load_settings(&cfg);
+@@ -777,6 +850,15 @@ static int write_status(const char *state, int code)
+             n += snprintf(text + n, sizeof text - (size_t)n, "last_game_closing=%s\n", ng_life_closing());
+         if (closefix_said[0])
+             n += snprintf(text + n, sizeof text - (size_t)n, "closefix_left=%s\n", closefix_said);
++        if (n > 0 && (size_t)n < sizeof text - 512) /* loader/rest.h */
++            n += snprintf(text + n, sizeof text - (size_t)n,
++                          "rest=flags %s (%#x %#x), state %u, bits %#llx, not used %#llx%s, on since before %#llx; sleeps with the game open %u, "
++                          "stops of the game %u, notices with neither %u; the last one %lld ms\n",
++                          rest_open > 0 ? "open" : rest_open ? "not to be had" : "not tried", (unsigned)rest_rc[0],
++                          (unsigned)rest_rc[1], rest_last.state, (unsigned long long)rest_last.status,
++                          (unsigned long long)rest.ignored, rest.off ? " and not the state" : "",
++                          (unsigned long long)rest.stuck, rest.rests, rest.stops,
++                          rest.falses, rest.quiet_ms);
+     }
+     if (n > 0 && (size_t)n < sizeof text - 320) /* the settings page (loader/web.c): neither its address nor its code */
+         n += ng_web_status(text + n, sizeof text - (size_t)n);
+diff --git a/loader/rest.h b/loader/rest.h
+new file mode 100644
+index 0000000..4422b23
+--- /dev/null
++++ b/loader/rest.h
+@@ -0,0 +1,142 @@
++/* rest.h - the console goes to rest mode with the game open: the loader leaves the game alone until it is awake again.
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ *
++ * Why. While the core is in the game the loader looks at the game's memory about 50 times a second (loader/inject.c), and
++ * twice a second at the console's sensors. It did so while the system froze the game for rest mode and while it brought it
++ * back, too. A console with this loader in a running game then woke to a black screen and had to be forced off (a PS5 Pro
++ * on 13.60, three times from 2026-12-27 to 29); with the game closed first the same console woke well. Its black box has the
++ * same steps each time: the reads fail from the freeze on, 4 s later the core counts as failed, and 7 s after the freeze
++ * the loader stops the game and resumes it, to take its hook out: a SIGCONT to a game the system holds for its sleep. Both
++ * are gone too (loader/inject.c hold(), and the resident loop's wait for a game that cannot be read).
++ * ps5-mvfg's loader ends once its module is in the game, and had no such trouble. Two others found the same:
++ *   - FruitBasket (hadobedo, GPL-3.0; found by bemfavivaEC807E52) ends FGNG's loader before a rest, its core left in the
++ *     game: "left running it stopped the wake". The core ran on after it. So the core has no part in this;
++ *   - LPZ-Framegen (Lilpez, GPL-3.0) 1.3.4 to 1.3.6 stays quiet from the system's notice on. The notice and its two locks
++ *     here (the console seen awake first, a notice nothing follows is false) are its (melon0918's PR #95).
++ *
++ * What the system says, in two event flags any process can open: SceSystemStateMgrInfo, low 16 bits: 1000 = awake, 500 and
++ * less = on the way to rest, in it, or on the way out; SceSystemStateMgrStatus: bits that come on for a rest, on 13.60
++ * 0x40000 and 0x80000 about 130 ms before the game is frozen (LPZ's trace). On 4.51 the first flag leaves 1000 about 18 s
++ * before the console sleeps and the game is frozen some 8 s later (FruitBasket). And the game's own process says when it
++ * is stopped, whatever the flags say: that alone is reason enough.
++ *
++ * This file only decides (tests/host/rest_test.c); loader/main.c asks the system and waits. */
++#ifndef NG_LOADER_REST_H
++#define NG_LOADER_REST_H
++
++#include <stdint.h>
++
++#define NG_REST_AWAKE 1000u
++#define NG_REST_BITS  (UINT64_C(0x200000) | UINT64_C(0x80000) | UINT64_C(0x40000) | UINT64_C(0x400) | UINT64_C(0x200) | UINT64_C(0x100))
++/* how long the game must run again, the console awake, before it is touched: */
++#define NG_REST_AFTER_SLEEP_MS 15000 /* after a sleep: the system is still finishing its wake (FruitBasket waits 20 s) */
++#define NG_REST_AFTER_STOP_MS  3000  /* after a stop alone, or a notice with no stop after it (both his 3 s) */
++#define NG_REST_SLEPT_MS       5000  /* a stop this long, or the console seen not awake, was a sleep */
++#define NG_REST_FALSE_MS       60000 /* the game runs on this long while the first flag says "not awake": it means something else here */
++
++enum { NG_REST_NO_GAME, NG_REST_GAME_RUNS, NG_REST_GAME_STOPPED };
++
++struct ng_rest_in {
++    int read;        /* 1 = both flags could be read just now */
++    uint32_t state;  /* SceSystemStateMgrInfo, the low 16 bits */
++    uint64_t status; /* SceSystemStateMgrStatus */
++    int game;        /* NG_REST_*: a game that is gone, or on its way out, is NG_REST_NO_GAME */
++    long long now;   /* ms */
++};
++
++struct ng_rest {
++    int seen_awake, off; /* off: the flags are not used any more on this console (a false "not awake") */
++    uint64_t ignored;    /* status bits that came on and nothing followed: they mean something else here */
++    uint64_t stuck;      /* bits that are on with the console awake (LPZ saw some stay on after a wake): not a notice
++                          * until they were off */
++    int quiet;           /* 1 = leave the game and the sensors alone */
++    int slept, by_flags; /* this quiet: it was a sleep; it began by the flags, not by a stop */
++    long long since, stopped_at, runs_at, last; /* 0 = not */
++    unsigned rests, stops, falses; /* quiets that were a sleep, only a stop, neither */
++    long long quiet_ms;  /* the last one's length */
++};
++
++enum { NG_REST_SAME, NG_REST_BEGINS, NG_REST_RUNS_AGAIN, NG_REST_OVER };
++
++/* one look; quiet says what to do until the next. Returns what changed, for the log */
++static inline int ng_rest_step(struct ng_rest *r, const struct ng_rest_in *in)
++{
++    const long long now = in->now ? in->now : 1;
++    const int use = in->read && !r->off;
++    int up = !use || in->state == NG_REST_AWAKE; /* cannot tell: the game's own process decides */
++    if (use)
++        r->stuck &= in->status;
++    uint64_t bits = use ? in->status & NG_REST_BITS & ~r->ignored & ~r->stuck : 0;
++    if (use && !r->seen_awake) { /* "not awake" from the first look on may be how this console always reads: not used yet */
++        if (up)
++            r->seen_awake = 1, r->stuck |= bits;
++        up = 1, bits = 0;
++    }
++    if (up && in->game == NG_REST_NO_GAME) /* nothing to leave alone, and not a notice at the next game's start */
++        r->stuck |= bits, bits = 0;
++    if (!r->quiet) {
++        const int stopped = in->game == NG_REST_GAME_STOPPED;
++        if (!stopped && up && !bits)
++            return NG_REST_SAME;
++        r->quiet = 1, r->since = r->last = now, r->runs_at = 0;
++        r->stopped_at = stopped ? now : 0;
++        r->by_flags = !up || bits;
++        r->slept = !up;
++        return NG_REST_BEGINS;
++    }
++    /* while quiet the looks come a few times a second: a hole in them is the console asleep, this process with it */
++    if (!up || now - r->last > NG_REST_SLEPT_MS)
++        r->slept = 1;
++    r->last = now;
++    int said = NG_REST_SAME;
++    if (in->game == NG_REST_GAME_STOPPED) {
++        if (!r->stopped_at)
++            r->stopped_at = now;
++        r->runs_at = 0;
++        if (now - r->stopped_at >= NG_REST_SLEPT_MS)
++            r->slept = 1;
++        return said;
++    }
++    if (in->game == NG_REST_NO_GAME) { /* closed, or none: nothing to leave alone once the console is awake */
++        if (!up)
++            return said;
++    } else {
++        if (!r->runs_at) {
++            r->runs_at = now;
++            if (r->stopped_at)
++                said = NG_REST_RUNS_AGAIN;
++        }
++        const long long runs = now - r->runs_at;
++        if (!up) {
++            if (runs < NG_REST_FALSE_MS)
++                return said;
++            r->off = 1; /* a minute of play "not awake": the flags are no use here, the game's process is */
++        } else if (runs < (r->slept ? NG_REST_AFTER_SLEEP_MS : NG_REST_AFTER_STOP_MS)) {
++            return said;
++        }
++        if (r->stopped_at || r->slept)
++            r->stuck |= bits;
++        else
++            r->ignored |= bits;
++    }
++    if (r->stopped_at && r->slept)
++        r->rests++;
++    else if (r->stopped_at)
++        r->stops++;
++    else
++        r->falses++;
++    r->quiet_ms = now - r->since;
++    r->quiet = 0;
++    return NG_REST_OVER;
++}
++
++/* The loader knows its game by its number and its start time, to the microsecond. The system may count that time from its
++ * wall clock, which a wake sets (the same black box:
++ * after the wake a game "closed" and ran on under the same number). What moved
++ * the clock moved this loader's own start time just as far: 1 = the game is still the same one */
++static inline int ng_rest_same_game(long long self_was, long long self_now, long long game_was, long long game_now)
++{
++    const long long off = (game_now - game_was) - (self_now - self_was);
++    return self_was >= 0 && self_now >= 0 && game_was >= 0 && game_now >= 0 && off <= 1000 && off >= -1000; /* 1 ms */
++}
++#endif
+diff --git a/tests/host/rest_test.c b/tests/host/rest_test.c
+new file mode 100644
+index 0000000..984b94d
+--- /dev/null
++++ b/tests/host/rest_test.c
+@@ -0,0 +1,188 @@
++/* rest_test.c - loader/rest.h against rests as consoles were seen to make them: what the loader would touch, and when.
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++#include <stdio.h>
++#include <string.h>
++
++#include "../../loader/rest.h"
++
++static int bad;
++#define EXPECT(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); bad++; } } while (0)
++
++static struct ng_rest r;
++static long long now;
++static int read_ok;
++static uint32_t state;
++static uint64_t status;
++static int game;
++static int over, begins, again;
++
++/* `ms` of the loader's looks: every 20 ms while it works, every 250 while quiet. Returns the looks it was not quiet at:
++ * at each of those it touches the game */
++static int run(long long ms)
++{
++    int touched = 0;
++    for (const long long end = now + ms; now < end; now += r.quiet ? 250 : 20) {
++        const struct ng_rest_in in = { read_ok, state, status, game, now };
++        const int said = ng_rest_step(&r, &in);
++        begins += said == NG_REST_BEGINS, again += said == NG_REST_RUNS_AGAIN, over += said == NG_REST_OVER;
++        EXPECT(said != NG_REST_BEGINS || r.quiet);
++        EXPECT(said != NG_REST_OVER || !r.quiet);
++        touched += !r.quiet;
++    }
++    return touched;
++}
++static void fresh(int flags)
++{
++    memset(&r, 0, sizeof r);
++    now = 1000, read_ok = flags, state = 1000, status = 0x10, game = NG_REST_GAME_RUNS;
++    over = begins = again = 0;
++}
++
++int main(void)
++{
++    /* a PS5 Pro, 13.60 (LPZ's trace): two bits 130 ms before the freeze, a third after it, asleep 8 hours, then the wake */
++    fresh(1);
++    EXPECT(run(60000) == 3000 && !begins);
++    status |= 0x40000;
++    EXPECT(run(130) == 0 && begins == 1 && r.by_flags); /* nothing from the first look on */
++    status |= 0x80000, game = NG_REST_GAME_STOPPED;
++    EXPECT(run(300) == 0);
++    status |= 0x200000, state = 500;
++    EXPECT(run(1000) == 0);
++    now += 8 * 3600 * 1000ll;       /* this process asleep too */
++    EXPECT(run(4000) == 0);         /* the system wakes, the game still frozen */
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(2000) == 0 && again == 1);
++    state = 1000, status = 0x10;
++    EXPECT(run(12000) == 0 && !over); /* 15 s from when the game ran again */
++    EXPECT(run(2000) > 0 && over == 1 && r.rests == 1 && !r.ignored && !r.off);
++    /* and the next rest is seen the same way */
++    status |= 0x40000;
++    EXPECT(run(130) == 0 && begins == 2);
++
++    /* the same, one of the bits stays on after the wake: it goes on all the same, and the next rest is still seen */
++    fresh(1), run(100);
++    status |= 0xc0000;
++    EXPECT(run(130) == 0);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(20000) == 0);
++    game = NG_REST_GAME_RUNS, status = 0x40010;
++    EXPECT(run(14900) == 0 && run(1000) > 0 && over == 1 && r.stuck == 0x40000);
++    EXPECT(run(60000) == 3000 && begins == 1);
++    status = 0xc0010;
++    EXPECT(run(100) == 0 && begins == 2);
++    /* off at last: a notice again when it comes on */
++    fresh(1), status = 0x40010;
++    EXPECT(run(5000) == 250 && !begins && r.stuck == 0x40000);
++    status = 0x10, run(100);
++    status = 0x40010;
++    EXPECT(run(100) == 0 && begins == 1);
++
++    /* a bit that stays on after a wake with no game open: the wait for a game goes on as ever, line by line nothing, and
++     * the start of the next game is not taken for a rest */
++    fresh(1), game = NG_REST_NO_GAME, run(100);
++    status |= 0x40000;
++    EXPECT(run(5000) == 250 && !begins);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(5000) == 250 && !begins);
++    /* the same with the game closed while it is quiet */
++    fresh(1), run(100);
++    status |= 0x40000;
++    run(1000);
++    game = NG_REST_NO_GAME, run(500);
++    EXPECT(run(5000) == 250 && begins == 1 && over == 1);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(5000) == 250 && begins == 1);
++
++    /* a base PS5, 4.51 (FruitBasket's): the state leaves 1000 18 s before the sleep, the game runs on for 8 of them */
++    fresh(1), run(100);
++    state = 500;
++    EXPECT(run(8000) == 0 && begins == 1);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(9000) == 0);
++    state = 300;
++    EXPECT(run(1000) == 0);
++    now += 60000;
++    state = 1000;
++    EXPECT(run(3000) == 0);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(14900) == 0 && run(600) > 0 && r.rests == 1);
++
++    /* flags no process may open: the game's own state is enough */
++    fresh(0), run(100);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(10000) == 0 && begins == 1 && !r.by_flags);
++    now += 3600 * 1000;
++    EXPECT(run(500) == 0);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(14900) == 0 && run(600) > 0 && r.rests == 1);
++    /* ... also where only the hole in the looks tells of the sleep */
++    game = NG_REST_GAME_STOPPED;
++    run(300);
++    now += 3600 * 1000;
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(14000) == 0 && run(1500) > 0 && r.rests == 2);
++
++    /* a close: the game stopped for a moment, then gone. The next start must not wait */
++    fresh(1), run(100);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(3000) == 0);
++    game = NG_REST_NO_GAME;
++    EXPECT(run(500) > 0 && over == 1);
++    /* closed after a wake, before the 15 s are over: the same */
++    status |= 0x40000, game = NG_REST_GAME_RUNS;
++    run(100);
++    game = NG_REST_GAME_STOPPED, run(30000);
++    game = NG_REST_GAME_RUNS, status = 0x10, run(2000);
++    EXPECT(r.quiet);
++    game = NG_REST_NO_GAME;
++    EXPECT(run(500) > 0);
++
++    /* a short stop (a debugger): 3 s after it */
++    fresh(1), run(100);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(1000) == 0);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(2700) == 0 && run(800) > 0 && r.stops == 1 && !r.rests);
++
++    /* a rest with no game: quiet while the console is not awake, and at work at the first look after */
++    fresh(1), game = NG_REST_NO_GAME, run(100);
++    state = 500, status |= 0x40000;
++    EXPECT(run(5000) == 0);
++    now += 3600 * 1000, state = 1000, status = 0x10;
++    EXPECT(run(500) > 0);
++
++    /* a console whose flags mean something else. Bits that are on in play from the start: not used, no quiet at all */
++    fresh(1), status = 0x40100;
++    EXPECT(run(60000) == 3000 && !begins && r.stuck == 0x40100);
++    /* a state that never says 1000: not used either, the game's own state is */
++    fresh(1), state = 700, status = 0xffffffff;
++    EXPECT(run(60000) == 3000 && !begins && !r.seen_awake);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(8000) == 0 && begins == 1);
++    game = NG_REST_GAME_RUNS;
++    EXPECT(run(14900) == 0 && run(600) > 0);
++    /* a notice that nothing follows: 3 s, and that bit no more */
++    fresh(1), run(100);
++    status |= 0x100;
++    EXPECT(run(2900) == 0 && run(600) > 0 && r.falses == 1 && r.ignored == 0x100);
++    EXPECT(run(60000) == 3000 && begins == 1);
++    /* a state that leaves 1000 in play and stays: a minute, then the flags are not used */
++    fresh(1), run(100);
++    state = 700;
++    EXPECT(run(59500) == 0 && run(1500) > 0 && r.off);
++    EXPECT(run(60000) == 3000 && begins == 1);
++    game = NG_REST_GAME_STOPPED;
++    EXPECT(run(1000) == 0);
++
++    /* the system's clock moved over the sleep: the game is known by this loader's own start time having moved as far */
++    EXPECT(ng_rest_same_game(1000, 1000, 5000, 5000) && ng_rest_same_game(1000, 500, 5000, 4500));
++    EXPECT(!ng_rest_same_game(1000, 1000, 5000, 7000) && !ng_rest_same_game(9000, 500, 15000, 15000));
++    EXPECT(!ng_rest_same_game(-1, -1, 5000, 5000) && !ng_rest_same_game(1000, 1000, 5000, -1));
++
++    if (bad)
++        return 1;
++    printf("ok rest_test\n");
++    return 0;
++}

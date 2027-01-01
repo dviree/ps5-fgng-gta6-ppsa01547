@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Keep Lossless Scaling's frame generation (LSFG4) and the FPS counter; leave out the rest of FGNG.
 
-Run in the merged source tree, after enable_lsfg4_generator.py and after the upstream tests (they expect the logo and
-the menu tabs). Only the payload is built from the tree after this.
+Run in the upstream source tree after its tests (they expect the logo and the menu tabs) and after mode_40_to_80.py.
+Only the payload is built from the tree after this.
 
 These settings read 0 whatever settings.txt holds (no old line can bring them back):
   web_qr     the "Settings on your phone" QR card in menus, the map and loading screens
@@ -17,7 +17,10 @@ FIXED below holds the settings that are no part of LSFG4 at one value: its minim
 settings.txt, a preset nor the settings page changes it. Left as they were, because LSFG4 or the frame rate needs them:
 the frame rates, the pacing, the queue, HDR, and the render size and graphics choices that give the pack its GPU time.
 xml_patches stays too: VIREE VI hands its own patches over through it. MOTION is still in the payload as the fallback
-for a start where the pack (/data/ps5-fg-ng/lsfg4.ngp) is missing or cannot run.
+for a start where the pack (/data/ps5-fg-ng/lsfg4.ngp) is missing or cannot run: upstream's generator 0 runs the pack
+wherever its file is there, so that is the value held here (an old line generator=2 reads as 0 as well).
+
+report_send is held at 0: from 1.0.1 on FGNG sends each report to its developers over the network by itself.
 """
 import re
 from pathlib import Path
@@ -36,7 +39,7 @@ def replace(path, old, new, count=1):
 replace("switches/switches.def", "NG_SWITCH(fps_counter, USER,  0, 0,   3, 1,", "NG_SWITCH(fps_counter, USER,  1, 0,   3, 1,")
 # what is no part of LSFG4, at one value
 FIXED = {
-    "generator": 2,  # LOSSLESS
+    "generator": 0,  # the pack in MOTION's place, MOTION without it
     "sharpen": 0, "color": 0, "anti_lag": 0, "report": 0,
     # FGNG's own game patches; shadows 2 = the game's own
     "no_blur": 0, "skip_intro": 0, "game_fps": 0, "weather": 0, "fov": 0, "shadows": 2,
@@ -54,6 +57,9 @@ for name, value in FIXED.items():
                       text, flags=re.M)
     if n != 1:
         raise SystemExit(f"switches.def: expected exactly one setting {name}, found {n}")
+text, n = re.subn(r"^NG_LOADER\(report_send, 1, 0, 1,", "NG_LOADER(report_send, 0, 0, 0,", text, flags=re.M)
+if n != 1:
+    raise SystemExit("switches.def: expected exactly one setting report_send")
 defs.write_text(text, encoding="utf-8")
 # the presets write past the limits: the same values there
 for name, old in (("generator", "{  0,  0,  0,  1 }, { 0, 0, 0, 1 }"), ("sharpen", "{  0, 68,  0,  0 }, { 0, 0, 0, 0 }"),
