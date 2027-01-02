@@ -13,10 +13,10 @@ permissions:
   actions: read
 
 env:
-  BUILD_RUN: "53134444641"
-  BUILD_COMMIT: adf0023
-  ELF_SHA256: fcc416ce02dd847601014894669884344138cae376c05ab2ee98b29f8f3ec897
-  TAG: lsfg4-only-1.0.2-test1
+  BUILD_RUN: "53293182333"
+  BUILD_COMMIT: 479dc89
+  ELF_SHA256: 2a00b35ac08246c44e7fe4187d9823e1b4d5ca30ecbd54e726cbedebd71b0ccc
+  TAG: lsfg4-only-1.0.2-test2
 
 jobs:
   release:
@@ -41,17 +41,18 @@ jobs:
           echo "$ELF_SHA256  $elf" | sha256sum -c -
           echo "$ELF_SHA256  $elf" > SHA256SUMS.txt
           cat > ../notes.md <<'N'
-          **Test version. Not tried on a console yet.** For GTA VI 01.003.001, from FGNG 1.0.2-lsfg4-test1.
+          **Test version.** Test 1 ran on a PS5 Pro; this one has not been tried on a console yet. For GTA VI 01.003.001, from FGNG 1.0.2-lsfg4-test1.
 
           - Only Lossless Scaling frame generation (LSFG 4) and the FPS counter: no FGNG menus, QR card, logo or game patches.
           - New frame rate **40 to 80**: needs a 120 Hz screen, even only with VRR.
           - **30 to 120**, better VRR handling and works beside VI.QSSR (from upstream).
           - Rest mode fix from upstream issue 321 by DisBeJosh.
           - FGNG's automatic report upload is off.
+          - New in test 2: no XML patches. The `patches` folder is not read; VIREE VI puts in its own about 45 s after the start.
 
           **Use:** put your own `lsfg4.ngp` in `/data/ps5-fg-ng/` (4K output only; without it MOTION runs). Close the game, send the
           ELF in place of any other FGNG, then start the game. Settings: port 8111 of the PS5. The page shows
-          `FGNG 1.0.2-lsfg4-test1` when this version runs.
+          `FGNG 1.0.2-lsfg4-only-test2` when this version runs.
 
           GPL-3.0-or-later. By Swordpdf and the FGNG contributors:
           [upstream source](https://github.com/Swordpdf/ps5-fgng/tree/6b1da924cc803eb8dcccc4419723ca86d2def30d); the changes are in
@@ -59,4 +60,4 @@ jobs:
           N
           cd ..
           gh release create "$TAG" --prerelease --target "$(git rev-parse "$BUILD_COMMIT")" \
-            --title "FGNG 1.0.2 LSFG4 only (test 1)" --notes-file notes.md "dist/$elf" dist/SHA256SUMS.txt
+            --title "FGNG 1.0.2 LSFG4 only (test 2)" --notes-file notes.md "dist/$elf" dist/SHA256SUMS.txt
