@@ -97,9 +97,10 @@ jobs:
           set -euo pipefail
           # The tests above ran on the unchanged tree. From here only the payload is built, in a folder of its own.
           python3 ../tools/port/function_only.py
-          mkdir -p build-function
+          mkdir -p build-function/xml
           cc -O1 -Wall -Wextra -Werror -I. -o build-function/function_only_test \
-            ../tests/host/function_only_test.c common/ng_switch.c loader/preset.c
+            ../tests/host/function_only_test.c common/ng_switch.c loader/preset.c loader/patch.c loader/xml.c loader/place.c \
+            games/patch_sets.c games/gta6/patches*.c
           build-function/function_only_test
           make BUILD=build-function -j4 shaders core loader check-release
           test -s build-function/release/ps5-fg-ng.elf

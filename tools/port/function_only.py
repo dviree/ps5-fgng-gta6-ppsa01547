@@ -16,9 +16,13 @@ real errors are still sent, under the name FrameGen.
 FIXED below holds the settings that are no part of LSFG4 at one value: its minimum, maximum and default, so neither
 settings.txt, a preset nor the settings page changes it. Left as they were, because LSFG4 or the frame rate needs them:
 the frame rates, the pacing, the queue, HDR, and the render size and graphics choices that give the pack its GPU time.
-xml_patches stays too: VIREE VI hands its own patches over through it. MOTION is still in the payload as the fallback
+MOTION is still in the payload as the fallback
 for a start where the pack (/data/ps5-fg-ng/lsfg4.ngp) is missing or cannot run: upstream's generator 0 runs the pack
 wherever its file is there, so that is the value held here (an old line generator=2 reads as 0 as well).
+
+xml_patches is held at 0 and the patches/ folder is not read: FGNG puts in no XML patch. VIREE VI writes its own about 45 s
+after the game's start, each checked against the game's code. The PS Patch System's file is still read, for one thing:
+NG keeps its own code clear of the places that file's entries write.
 
 report_send is held at 0: from 1.0.1 on FGNG sends each report to its developers over the network by itself.
 """
@@ -49,6 +53,7 @@ FIXED = {
     # the live TAA sizes, and the values kept from the tab FGNG Graphics
     "live_taa": 0, "live_render": 0, "live_output": 0, "lod_bias": 0, "live_keep": 0, "haze_fix": 0,
     "graphics_keep": 0, "graphics_forget": 0,
+    "xml_patches": 0, "xml_unblock": 0,
 }
 defs = Path("switches/switches.def")
 text = defs.read_text(encoding="utf-8")
@@ -67,6 +72,13 @@ for name, old in (("generator", "{  0,  0,  0,  1 }, { 0, 0, 0, 1 }"), ("sharpen
     pad = " " * (len("generator") - len(name))
     v = FIXED[name]
     replace("loader/preset.c", f"    ROW({name}, {pad}{old}),", f"    ROW({name}, {pad}{{ {v}, {v}, {v}, {v} }}, {{ {v}, {v}, {v}, {v} }}),")
+# no XML patches: the folder is not looked into, and status.txt has no lines about them
+replace("loader/patch.c", "    ng_patch_reset();\n    P.prepared = 1;\n", "    ng_patch_reset();\n    P.prepared = 1;\n    xml_dir = NULL;\n")
+replace("loader/patch.c", "    if (P.ents)\n        ADD(\"patch_xml=", "    if (0)\n        ADD(\"patch_xml=")
+replace("loader/patch.c", "    for (int k = 0; k < P.ents; k++) {\n        const struct entry *u = &P.ent[k];\n        const int why =",
+        "    for (int k = 0; 0 && k < P.ents; k++) {\n        const struct entry *u = &P.ent[k];\n        const int why =")
+# which build runs: on the settings page and in status.txt
+replace("loader/main.c", '#define NG_VERSION  "1.0.2-lsfg4-test1"', '#define NG_VERSION  "1.0.2-lsfg4-only-test2"')
 # every reader of a setting, in the loader and in the core
 replace(
     "common/ng_switch.h",

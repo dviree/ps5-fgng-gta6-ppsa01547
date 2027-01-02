@@ -5,6 +5,7 @@
 
 #include "common/ng_launch.h"
 #include "common/ng_switch.h"
+#include "loader/patch.h"
 #include "loader/preset.h"
 
 static int fails;
@@ -32,6 +33,28 @@ static void only_lsfg4(const struct ng_cfg *c)
            NG_SW(c, vi_no_vignette) == 0 && NG_SW(c, vi_no_dark_edges) == 0 && NG_SW(c, vi_no_motion_blur) == 0);
 }
 
+/* a patch file in the folder is not read */
+static void xml_folder(const struct ng_cfg *c)
+{
+    static const char file[] = "build-function/xml/viree_vi.xml", log[] = "build-function/xml/log.txt";
+    static char text[16384];
+    FILE *f = fopen(file, "w");
+    EXPECT(f != NULL);
+    if (!f)
+        return;
+    fputs("<Patch><Metadata Name=\"handed over\" AppVer=\"01.003.001\" AppElf=\"eboot.bin\"><PatchList>"
+          "<Line Type=\"bytes\" Address=\"0x00500000\" Value=\"11\"/></PatchList></Metadata></Patch>\n", f);
+    fclose(f);
+    ng_patch_prepare(c, "build-function/xml", NULL, log, NULL);
+    f = fopen(log, "r");
+    EXPECT(f != NULL);
+    if (f) {
+        text[fread(text, 1, sizeof text - 1, f)] = 0;
+        fclose(f);
+        EXPECT(strstr(text, "xml_patches 0") && !strstr(text, "handed over") && !strstr(text, "viree_vi"));
+    }
+}
+
 int main(void)
 {
     struct ng_cfg c = with("");
@@ -46,8 +69,9 @@ int main(void)
     c = with("generator=2\nno_blur=1\nskip_intro=1\nvi_no_dof=1\nvi_gore=1\nsharpen=40\nshadows=1\nfov=120\nreport=1\n"
              "mode=1\nqueue=3\nupscaler=2\nxml_patches=1\n");
     only_lsfg4(&c);
-    /* what LSFG4 and VIREE VI's handover need is still the player's */
-    EXPECT(NG_SW(&c, mode) == 1 && NG_SW(&c, queue) == 3 && NG_SW(&c, upscaler) == 2 && NG_SW(&c, xml_patches) == 1);
+    /* what LSFG4 needs is still the player's; XML patches stay off, whatever VIREE VI writes there */
+    EXPECT(NG_SW(&c, mode) == 1 && NG_SW(&c, queue) == 3 && NG_SW(&c, upscaler) == 2 && NG_SW(&c, xml_patches) == 0);
+    xml_folder(&c);
     for (int model = 0; model < 2; model++)
         for (int preset = 1; preset < NG_PRESET_COUNT; preset++) {
             char text[32];
