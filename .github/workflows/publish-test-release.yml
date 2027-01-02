@@ -1,0 +1,62 @@
+name: Publish LSFG4-only test release
+
+# Publishes an ELF that build-elf.yml already built and tested. Runs when this file changes on a working branch.
+on:
+  push:
+    branches:
+      - "claude/**"
+    paths:
+      - ".github/workflows/publish-test-release.yml"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  BUILD_RUN: "53134444641"
+  BUILD_COMMIT: adf0023
+  ELF_SHA256: fcc416ce02dd847601014894669884344138cae376c05ab2ee98b29f8f3ec897
+  TAG: lsfg4-only-1.0.2-test1
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: FGNG-GTA6-PPSA01547-01.003.001-LSFG4
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Check the ELF and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          elf=FGNG-GTA6-PPSA01547-01.003.001-LSFG4.elf
+          cd dist
+          echo "$ELF_SHA256  $elf" | sha256sum -c -
+          echo "$ELF_SHA256  $elf" > SHA256SUMS.txt
+          cat > ../notes.md <<'N'
+          **Test version. Not tried on a console yet.** For GTA VI 01.003.001, from FGNG 1.0.2-lsfg4-test1.
+
+          - Only Lossless Scaling frame generation (LSFG 4) and the FPS counter: no FGNG menus, QR card, logo or game patches.
+          - New frame rate **40 to 80**: needs a 120 Hz screen, even only with VRR.
+          - **30 to 120**, better VRR handling and works beside VI.QSSR (from upstream).
+          - Rest mode fix from upstream issue 321 by DisBeJosh.
+          - FGNG's automatic report upload is off.
+
+          **Use:** put your own `lsfg4.ngp` in `/data/ps5-fg-ng/` (4K output only; without it MOTION runs). Close the game, send the
+          ELF in place of any other FGNG, then start the game. Settings: port 8111 of the PS5. The page shows
+          `FGNG 1.0.2-lsfg4-test1` when this version runs.
+
+          GPL-3.0-or-later. By Swordpdf and the FGNG contributors:
+          [upstream source](https://github.com/Swordpdf/ps5-fgng/tree/6b1da924cc803eb8dcccc4419723ca86d2def30d); the changes are in
+          this repository at the tag (`patches/`, `tools/port/`). No Lossless Scaling files are included.
+          N
+          cd ..
+          gh release create "$TAG" --prerelease --target "$(git rev-parse "$BUILD_COMMIT")" \
+            --title "FGNG 1.0.2 LSFG4 only (test 1)" --notes-file notes.md "dist/$elf" dist/SHA256SUMS.txt
