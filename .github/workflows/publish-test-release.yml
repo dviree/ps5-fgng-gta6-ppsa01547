@@ -59,5 +59,7 @@ jobs:
           this repository at the tag (`patches/`, `tools/port/`). No Lossless Scaling files are included.
           N
           cd ..
-          gh release create "$TAG" --prerelease --target "$(git rev-parse "$BUILD_COMMIT")" \
+          # the tag is on this commit: it may differ from the one that was built in this file alone
+          test -z "$(git diff --name-only "$BUILD_COMMIT" "$GITHUB_SHA" -- . ':!.github/workflows/publish-test-release.yml')"
+          gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
             --title "FGNG 1.0.2 LSFG4 only (test 2)" --notes-file notes.md "dist/$elf" dist/SHA256SUMS.txt
